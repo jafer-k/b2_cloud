@@ -98,25 +98,61 @@ const tikJsonToB2 = (function () {
   }
 }
 
-  function countValidUrls(urls) {
+  function countValidCoverImages(items, key = 'CoverImage') {
+  if (!Array.isArray(items)) {
+    throw new TypeError('Input must be an array of objects');
+  }
+
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const msPerDay = 24 * 60 * 60 * 1000;
 
-  return urls.reduce((count, url) => {
-    try {
-      const expires = parseInt(new URL(url).searchParams.get('x-expires'), 10);
-      if (isNaN(expires)) return count;
+  const results = items.map((item, index) => {
+    const url = item?.[key];
 
-      const exp = new Date(expires * 1000);
-      const startOfExp = new Date(exp.getFullYear(), exp.getMonth(), exp.getDate());
-      const daysDiff = Math.round((startOfExp - startOfToday) / msPerDay);
-
-      return daysDiff >= 0 ? count + 1 : count;
-    } catch {
-      return count;
+    if (!url || typeof url !== 'string') {
+      return { index, url, status: 'missing-url', daysDifference: null, valid: false };
     }
-  }, 0);
+
+    try {
+      const expiresParam = new URL(url).searchParams.get('x-expires');
+
+      if (!expiresParam) {
+        return { index, url, status: 'no-expiration', daysDifference: null, valid: false };
+      }
+
+      const expirationTimestamp = parseInt(expiresParam, 10);
+      if (isNaN(expirationTimestamp)) {
+        return { index, url, status: 'invalid-expiration', daysDifference: null, valid: false };
+      }
+
+      const exp = new Date(expirationTimestamp * 1000);
+      const startOfExp = new Date(exp.getFullYear(), exp.getMonth(), exp.getDate());
+      const daysDifference = Math.round((startOfExp - startOfToday) / msPerDay);
+
+      let status;
+      if (daysDifference < 0) status = 'expired';
+      else if (daysDifference === 0) status = 'to expire today';
+      else status = 'not expired';
+
+      const valid = daysDifference >= 0;
+
+      return { index, url, status, daysDifference, valid };
+    } catch (error) {
+      return { index, url, status: 'invalid-url', daysDifference: null, valid: false, error: error.message };
+    }
+  });
+
+  return {
+    total: results.length,
+    validCount: results.filter((r) => r.valid).length,
+    expiredCount: results.filter((r) => r.status === 'expired').length,
+    expiringTodayCount: results.filter((r) => r.status === 'to expire today').length,
+    invalidCount: results.filter((r) =>
+      ['invalid-url', 'no-expiration', 'invalid-expiration', 'missing-url'].includes(r.status)
+    ).length,
+    results,
+  };
 }
   
   function dateToKeyStamp(dateStr) {
