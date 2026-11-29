@@ -38,6 +38,87 @@ const tikJsonToB2 = (function () {
     return (typeof cur === 'string' || typeof cur === 'number') ? String(cur) : null;
   }
 
+  function validateUrlExpiration(url) {
+  try {
+    // Parse the URL
+    const parsedUrl = new URL(url);
+    
+    // Get the x-expires parameter (Unix timestamp in seconds)
+    const expiresParam = parsedUrl.searchParams.get('x-expires');
+    
+    if (!expiresParam) {
+      return { status: 'no-expiration', daysDifference: null };
+    }
+    
+    const expirationTimestamp = parseInt(expiresParam, 10);
+    
+    if (isNaN(expirationTimestamp)) {
+      return { status: 'invalid-expiration', daysDifference: null };
+    }
+    
+    // Convert expiration to milliseconds and create date objects
+    const expirationDate = new Date(expirationTimestamp * 1000);
+    const now = new Date();
+    
+    // Normalize both dates to midnight (start of day) for accurate day diff
+    const startOfExpiration = new Date(
+      expirationDate.getFullYear(),
+      expirationDate.getMonth(),
+      expirationDate.getDate()
+    );
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate()
+    );
+    
+    // Calculate difference in days
+    const msPerDay = 24 * 60 * 60 * 1000;
+    const daysDifference = Math.round(
+      (startOfExpiration - startOfToday) / msPerDay
+    );
+    
+    // Determine status
+    let status;
+    if (daysDifference < 0) {
+      status = 'expired';
+    } else if (daysDifference === 0) {
+      status = 'to expire today';
+    } else {
+      status = 'not expired';
+    }
+    
+    return {
+      status,
+      daysDifference,          // negative = expired, 0 = today, positive = days remaining
+      expirationDate: expirationDate.toISOString(),
+    };
+  } catch (error) {
+    return { status: 'invalid-url', daysDifference: null, error: error.message };
+  }
+}
+
+  function countValidUrls(urls) {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const msPerDay = 24 * 60 * 60 * 1000;
+
+  return urls.reduce((count, url) => {
+    try {
+      const expires = parseInt(new URL(url).searchParams.get('x-expires'), 10);
+      if (isNaN(expires)) return count;
+
+      const exp = new Date(expires * 1000);
+      const startOfExp = new Date(exp.getFullYear(), exp.getMonth(), exp.getDate());
+      const daysDiff = Math.round((startOfExp - startOfToday) / msPerDay);
+
+      return daysDiff >= 0 ? count + 1 : count;
+    } catch {
+      return count;
+    }
+  }, 0);
+}
+  
   function dateToKeyStamp(dateStr) {
     if (typeof dateStr !== 'string') return null;
     const digits = dateStr.replace(/\D/g, '');
@@ -49,7 +130,7 @@ const tikJsonToB2 = (function () {
     const stamp = dateToKeyStamp(dateStr);
     return stamp === null ? null : `${userId}_${stamp}`;
   }
-
+  
   function transformPost(post, userId) {
     return {
       user_id:     userId,
