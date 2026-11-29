@@ -177,6 +177,89 @@ const tikJsonToB2 = (function () {
 
 // const validItems = getValidCoverImageItems(data);
 // console.log(validItems.length);
+
+  function countValidItems(items) {
+  if (!Array.isArray(items)) {
+    throw new TypeError('Input must be an array of objects');
+  }
+
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const msPerDay = 24 * 60 * 60 * 1000;
+
+  // ---- Helper: extract expiration Date from a CoverImage URL ----
+  function getCoverImageExpiry(url) {
+    try {
+      const expires = parseInt(new URL(url).searchParams.get('x-expires'), 10);
+      return isNaN(expires) ? null : new Date(expires * 1000);
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- Helper: extract expiration Date from a Link (video) URL ----
+  // The hex timestamp is the 2nd path segment after the domain:
+  // https://video-my.tiktokv.com/<hash>/<hexExpiry>/tos-alisg-...
+  function getLinkExpiry(url) {
+    try {
+      const { pathname } = new URL(url);
+      const segments = pathname.split('/').filter(Boolean);
+      // segments[0] = hash, segments[1] = hex expiry
+      const hexSegment = segments[1];
+      if (!hexSegment || !/^[0-9a-f]+$/i.test(hexSegment)) return null;
+      const ts = parseInt(hexSegment, 16);
+      // Sanity check: must look like a Unix timestamp in seconds (year > 2000)
+      if (isNaN(ts) || ts < 946684800) return null;
+      return new Date(ts * 1000);
+    } catch {
+      return null;
+    }
+  }
+
+  // ---- Helper: classify an expiry Date ----
+  function classify(expiry) {
+    if (!expiry) return { status: 'no-expiration', daysDifference: null, valid: false };
+    const startOfExp = new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate());
+    const daysDifference = Math.round((startOfExp - startOfToday) / msPerDay);
+    let status;
+    if (daysDifference < 0) status = 'expired';
+    else if (daysDifference === 0) status = 'to expire today';
+    else status = 'not expired';
+    return { status, daysDifference, valid: daysDifference >= 0 };
+  }
+
+  const results = items.map((item, index) => {
+    const coverImage = item?.CoverImage;
+    const link = item?.Link;
+
+    const coverResult = coverImage && typeof coverImage === 'string'
+      ? classify(getCoverImageExpiry(coverImage))
+      : { status: 'missing-url', daysDifference: null, valid: false };
+
+    const linkResult = link && typeof link === 'string'
+      ? classify(getLinkExpiry(link))
+      : { status: 'missing-url', daysDifference: null, valid: false };
+
+    // Both must be valid to consider the item fully valid
+    const bothValid = coverResult.valid && linkResult.valid;
+
+    return {
+      index,
+      coverImage: { url: coverImage ?? null, ...coverResult },
+      link:       { url: link ?? null, ...linkResult },
+      bothValid,
+    };
+  });
+
+  return {
+    total: results.length,
+    validCoverImageCount: results.filter((r) => r.coverImage.valid).length,
+    validLinkCount:       results.filter((r) => r.link.valid).length,
+    fullyValidCount:      results.filter((r) => r.bothValid).length, // ⬅ both not expired
+    results,
+  };
+}
+  
   function dateToKeyStamp(dateStr) {
     if (typeof dateStr !== 'string') return null;
     const digits = dateStr.replace(/\D/g, '');
@@ -227,6 +310,6 @@ const tikJsonToB2 = (function () {
     return rows;
   }
 
-  return { getValidCoverImageItems, transform };
+  return { countValidItems, getValidCoverImageItems, transform };
 })();
 window.tikJsonToB2 = tikJsonToB2;
