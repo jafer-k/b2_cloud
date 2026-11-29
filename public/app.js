@@ -289,7 +289,11 @@
       setStatus('Extracting rows…', '');
       const out = tikJsonToB2.transform(doc);
 
-      rows          = out;
+      const validation = out.validation;
+      console.log(validation);
+
+      // rows = out;
+      rows = out.rows;
       currentUserId = rows.length ? rows[0].user_id : null;
 
       statUserId.textContent  = currentUserId ?? '—';
