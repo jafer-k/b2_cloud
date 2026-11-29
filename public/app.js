@@ -317,7 +317,7 @@
         firstOut.textContent = pretty(rows[0]);
         firstOut.classList.remove('muted');
       }
-      firstPanel.classList.remove('hidden');
+      // firstPanel.classList.remove('hidden');
       upsertPanel.classList.remove('hidden');
       updatePanel.classList.remove('hidden');
 
