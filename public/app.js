@@ -33,6 +33,7 @@
   const statUserId     = $('statUserId');
   const statTotal      = $('statTotal');
   const statSkipped    = $('statSkipped');
+  const statValid    = $('statValid');
   const btnCopyFirst   = $('btnCopyFirst');
   const btnUpsertAll   = $('btnUpsertAll');
   const btnUpsertOne   = $('btnUpsertOne');
@@ -189,6 +190,7 @@
     statUserId.textContent = '—';
     statTotal.textContent  = '—';
     statSkipped.textContent = '—';
+    statValid.textContent = '—';
     firstOut.textContent = '—';
     firstOut.classList.add('muted');
     refreshUi();
@@ -290,7 +292,7 @@
       const out = tikJsonToB2.transform(doc);
 
       const validation = out.validation;
-      console.log(validation);
+      statValid.textContent = validation;
 
       // rows = out;
       rows = out.rows;
