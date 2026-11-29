@@ -86,117 +86,16 @@ const tikJsonToB2 = (function () {
   }
 
   // ---------------------------------------------------------------------------
-  // validateUrlExpiration — UNCHANGED
-  // ---------------------------------------------------------------------------
-
-  function validateUrlExpiration(url) {
-    try {
-      // Parse the URL
-      const parsedUrl = new URL(url);
-
-      // Get the x-expires parameter (Unix timestamp in seconds)
-      const expiresParam = parsedUrl.searchParams.get('x-expires');
-
-      if (!expiresParam) {
-        return { status: 'no-expiration', daysDifference: null };
-      }
-
-      const expirationTimestamp = parseInt(expiresParam, 10);
-
-      if (isNaN(expirationTimestamp)) {
-        return { status: 'invalid-expiration', daysDifference: null };
-      }
-
-      // Convert expiration to milliseconds and create date objects
-      const expirationDate = new Date(expirationTimestamp * 1000);
-      const now = new Date();
-
-      // Normalize both dates to midnight (start of day) for accurate day diff
-      const startOfExpiration = new Date(
-        expirationDate.getFullYear(),
-        expirationDate.getMonth(),
-        expirationDate.getDate()
-      );
-      const startOfToday = new Date(
-        now.getFullYear(),
-        now.getMonth(),
-        now.getDate()
-      );
-
-      // Calculate difference in days
-      const msPerDay = 24 * 60 * 60 * 1000;
-      const daysDifference = Math.round(
-        (startOfExpiration - startOfToday) / msPerDay
-      );
-
-      // Determine status
-      let status;
-      if (daysDifference < 0) {
-        status = 'expired';
-      } else if (daysDifference === 0) {
-        status = 'to expire today';
-      } else {
-        status = 'not expired';
-      }
-
-      return {
-        status,
-        daysDifference,          // negative = expired, 0 = today, positive = days remaining
-        expirationDate: expirationDate.toISOString(),
-      };
-    } catch (error) {
-      return { status: 'invalid-url', daysDifference: null, error: error.message };
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // countValidCoverImages — Bug 7 fix: delegates to countValidItems
-  // ---------------------------------------------------------------------------
-
-  /** @deprecated Use countValidItems() */
-  function countValidCoverImages(items, key = 'CoverImage') {
-    if (!Array.isArray(items)) {
-      throw new TypeError('Input must be an array of objects');
-    }
-    const r = countValidItems(items, key);
-    return {
-      total: r.total,
-      validCount: r.validCoverImageCount,
-      expiredCount: r.results.filter((x) => x.coverImage.status === 'expired').length,
-      expiringTodayCount: r.results.filter((x) => x.coverImage.status === 'to expire today').length,
-      invalidCount: r.results.filter((x) =>
-        ['invalid-url', 'no-expiration', 'invalid-expiration', 'missing-url']
-          .includes(x.coverImage.status)
-      ).length,
-      results: r.results,
-    };
-  }
-
-  // ---------------------------------------------------------------------------
-  // getValidCoverImageItems — Bug 5 fix: uses shared helpers
-  // ---------------------------------------------------------------------------
-
-  function getValidCoverImageItems(items, key = 'CoverImage') {
-    return items.filter((item) => {
-      const url = item?.[key];
-      if (!url || typeof url !== 'string') return false;
-      return classifyExpiry(getCoverImageExpiry(url), true).valid;
-    });
-  }
-
-  // ---------------------------------------------------------------------------
   // countValidItems — Bugs 1 & 4 fixed
   // ---------------------------------------------------------------------------
 
-  function countValidItems(items, key = 'CoverImage') {
+  function countValidItems(items) {
     if (!Array.isArray(items)) {
       throw new TypeError('Input must be an array of objects');
     }
 
     const results = items.map((item, index) => {
-      // Bug 1 fix: `key` is honored so callers of countValidCoverImages(items, 'coverImage')
-      // still resolve the correct field.
-      const coverImage = item?.[key];
+      const coverImage = item?.CoverImage;
       const link = item?.Link;
 
       const coverResult = (coverImage && typeof coverImage === 'string')
@@ -222,7 +121,7 @@ const tikJsonToB2 = (function () {
     // Bug 1 fix: keep `validCount` as the primary legacy field, plus descriptive aliases.
     return {
       total: results.length,
-      validCount:           results.filter((r) => r.coverImage.valid).length, // ← original name preserved
+      validCount:           results.filter((r) => r.coverImage.valid).length,
       validCoverImageCount: results.filter((r) => r.coverImage.valid).length,
       validLinkCount:       results.filter((r) => r.link.valid).length,
       fullyValidCount:      results.filter((r) => r.bothValid).length,
