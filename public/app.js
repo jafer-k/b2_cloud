@@ -292,7 +292,14 @@
       const out = tikJsonToB2.transform(doc);
 
       const validation = out.validation;
-      statValid.textContent = validation;
+
+      const vTotal = validation.total;
+      const vCount = validation.validCount;
+      const vImage = validation.validCoverImageCount;
+      const vVideo = validation.validLinkCount;
+      const vAll = validation.fullyValidCount;
+  
+      statValid.textContent = vCount;
 
       // rows = out;
       rows = out.rows;
