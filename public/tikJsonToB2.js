@@ -227,6 +227,6 @@ const tikJsonToB2 = (function () {
     return rows;
   }
 
-  return { transform };
+  return { getValidCoverImageItems, transform };
 })();
 window.tikJsonToB2 = tikJsonToB2;
