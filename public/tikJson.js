@@ -270,6 +270,7 @@ const tikJsonToB2 = (function () {
     }
 
     const posts = sortByLikes(input);
+    const validation = countValidItems(posts);
     const rows  = [];
 
     for (const post of posts) {
@@ -281,9 +282,9 @@ const tikJsonToB2 = (function () {
       rows.push(row);
     }
 
-    return rows;
+    return { rows, validation};
   }
 
-  return { countValidItems, transform };
+  return { transform };
 })();
 window.tikJsonToB2 = tikJsonToB2;
