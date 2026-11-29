@@ -154,7 +154,29 @@ const tikJsonToB2 = (function () {
     results,
   };
 }
-  
+
+  function getValidCoverImageItems(items, key = 'CoverImage') {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const msPerDay = 24 * 60 * 60 * 1000;
+
+  return items.filter((item) => {
+    const url = item?.[key];
+    if (!url || typeof url !== 'string') return false;
+    try {
+      const expires = parseInt(new URL(url).searchParams.get('x-expires'), 10);
+      if (isNaN(expires)) return false;
+      const exp = new Date(expires * 1000);
+      const startOfExp = new Date(exp.getFullYear(), exp.getMonth(), exp.getDate());
+      return Math.round((startOfExp - startOfToday) / msPerDay) >= 0;
+    } catch {
+      return false;
+    }
+  });
+}
+
+// const validItems = getValidCoverImageItems(data);
+// console.log(validItems.length);
   function dateToKeyStamp(dateStr) {
     if (typeof dateStr !== 'string') return null;
     const digits = dateStr.replace(/\D/g, '');
