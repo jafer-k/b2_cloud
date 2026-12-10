@@ -32,6 +32,20 @@ function safeName(s, max = 100) {
 }
 
 /**
+ * Guess image format from the URL's extension or ?format= query param.
+ * Returns { ext, mime } or null when nothing recognizable is present.
+ */
+function detectImageFormat(url) {
+  if (!url) return null;
+  const u = String(url).toLowerCase();
+  if (/\.png(\?|$|&|#)/.test(u)   || /[?&]format=png\b/.test(u))   return { ext: 'png',  mime: 'image/png'  };
+  if (/\.webp(\?|$|&|#)/.test(u)  || /[?&]format=webp\b/.test(u))  return { ext: 'webp', mime: 'image/webp' };
+  if (/\.gif(\?|$|&|#)/.test(u)   || /[?&]format=gif\b/.test(u))   return { ext: 'gif',  mime: 'image/gif'  };
+  if (/\.jpe?g(\?|$|&|#)/.test(u) || /[?&]format=jpe?g\b/.test(u)) return { ext: 'jpg',  mime: 'image/jpeg' };
+  return null;
+}
+
+/**
  * Fetch a remote URL and stream it to B2 under `key`.
  * When trackSize is true, counts bytes and returns the total.
  * Returns null when trackSize is false (no counting overhead).
@@ -126,11 +140,12 @@ async function handleVideo(fileKey, videoCdn) {
 }
 
 async function handleImage(fileKey, imageCdn) {
-  const imageKey = `images/${safeName(fileKey)}.jpg`;
+  const fmt      = detectImageFormat(imageCdn) || { ext: 'jpg', mime: 'image/jpeg' };
+  const imageKey = `images/${safeName(fileKey)}.${fmt.ext}`;
 
   let imageError = null;
   try {
-    await fetchAndUpload(imageCdn, imageKey, 'image/jpeg', false);
+    await fetchAndUpload(imageCdn, imageKey, fmt.mime, false);
   } catch (e) {
     imageError = e.message;
   }
@@ -172,11 +187,12 @@ async function handleImage(fileKey, imageCdn) {
 }
 
 async function handleProfile(userId, photo) {
-  const photoKey = `profiles/${safeName(userId)}.jpg`;
+  const fmt      = detectImageFormat(photo) || { ext: 'jpg', mime: 'image/jpeg' };
+  const photoKey = `profiles/${safeName(userId)}.${fmt.ext}`;
 
   let photoError = null;
   try {
-    await fetchAndUpload(photo, photoKey, 'image/jpeg', false);
+    await fetchAndUpload(photo, photoKey, fmt.mime, false);
   } catch (e) {
     photoError = e.message;
   }
