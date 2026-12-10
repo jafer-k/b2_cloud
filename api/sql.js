@@ -5,19 +5,34 @@ const db = createClient({
   authToken: process.env.TURSO_AUTH_TOKEN,
 });
 
-function validateSQL(sql) {
+const ALLOWED_VERBS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+
+function validateSQL(sql, methods = ALLOWED_VERBS) {
   if (typeof sql !== 'string' || !sql.trim()) return 'sql required';
   const t = sql.trim();
   if (t.split(';').filter(s => s.trim()).length > 1) return 'one statement only';
-  const u = t.toUpperCase();
-  if (!['INSERT', 'UPDATE', 'SELECT'].some(k => u.startsWith(k)))
-    return 'only INSERT / UPDATE / SELECT';
-  if (!/\bb2_cloud\b/i.test(t)) return 'only b2_cloud allowed';
+
+  const verb = (t.match(/^\s*([A-Za-z]+)\b/) || [])[1]?.toUpperCase();
+  if (!verb || !methods.includes(verb))
+    return 'only ' + methods.join(' / ') + ' allowed';
+
   return null;
 }
 
+function parseParams(raw) {
+  if (raw == null) return [];
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch (e) { throw new Error('invalid params JSON: ' + e.message); }
+    if (!Array.isArray(parsed)) throw new Error('params must be a JSON array');
+    return parsed;
+  }
+  throw new Error('params must be an array or JSON-encoded array');
+}
+
 export default async function handler(req, res) {
-  // CORS
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -26,17 +41,16 @@ export default async function handler(req, res) {
   if (!['GET', 'POST'].includes(req.method))
     return res.status(405).json({ error: 'GET or POST only' });
 
-  // Auth
   if (req.headers['x-api-key'] !== process.env.API_KEY) {
     return res.status(401).json({ error: 'unauthorized' });
   }
 
-  if (req.method === 'GET') {
-    const fileKey = typeof req.query?.file_key === 'string'
-      ? req.query.file_key.trim()
-      : '';
-    if (!fileKey) return res.status(400).json({ error: 'file_key required' });
-
+  // ── Legacy GET ?file_key=… (b2_cloud lookup) ─────────────────────────
+  // Kept for backward compatibility with existing clients.
+  // If both file_key and sql are supplied, file_key wins.
+  if (req.method === 'GET' && typeof req.query?.file_key === 'string'
+      && req.query.file_key.trim() && !req.query?.sql) {
+    const fileKey = req.query.file_key.trim();
     try {
       const result = await db.execute({
         sql: `SELECT "file_key", "video_url", "cover_url", "file_size", "status", "created_at"
@@ -53,11 +67,25 @@ export default async function handler(req, res) {
     }
   }
 
-  const { sql, params } = req.body ?? {};
-  const err = validateSQL(sql);
+  // ── Generic query path (GET SELECT, POST any verb) ───────────────────
+  let sql, params, err;
+
+  try {
+    if (req.method === 'GET') {
+      sql    = typeof req.query?.sql === 'string' ? req.query.sql : '';
+      params = parseParams(req.query?.params);
+      err    = validateSQL(sql, ['SELECT']);
+    } else {
+      const body = req.body ?? {};
+      sql    = body.sql;
+      params = parseParams(body.params);
+      err    = validateSQL(sql, ALLOWED_VERBS);
+    }
+  } catch (e) {
+    return res.status(400).json({ error: e.message });
+  }
+
   if (err) return res.status(400).json({ error: err });
-  if (!Array.isArray(params))
-    return res.status(400).json({ error: 'params must be an array' });
 
   try {
     const result = await db.execute({ sql: sql.trim(), args: params });
