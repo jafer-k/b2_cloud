@@ -171,6 +171,54 @@ async function handleImage(fileKey, imageCdn) {
   };
 }
 
+async function handleProfile(userId, photo) {
+  const photoKey = `profiles/${safeName(userId)}.jpg`;
+
+  let photoError = null;
+  try {
+    await fetchAndUpload(photo, photoKey, 'image/jpeg', false);
+  } catch (e) {
+    photoError = e.message;
+  }
+
+  // Only touch the DB on success — failure leaves photo_key NULL so the
+  // row can be retried. photo_key is also the "claimed" signal: once set,
+  // upsertProfile stops refreshing the other profile fields on this row.
+  // photo_url is intentionally NOT written here — it's a downstream field.
+  if (!photoError) {
+    try {
+      await db.execute({
+        sql: `UPDATE "profiles" SET "photo_key" = ? WHERE "user_id" = ?`,
+        args: [photoKey, userId],
+      });
+    } catch (e) {
+      return {
+        http: 500,
+        body: {
+          success: false,
+          action: 'profile',
+          user_id: userId,
+          db_updated: false,
+          error: 'DB update failed: ' + e.message,
+          photo_error: null,
+        },
+      };
+    }
+  }
+
+  return {
+    http: photoError ? 502 : 200,
+    body: {
+      success:     !photoError,
+      action:      'profile',
+      user_id:     userId,
+      photo_key:   photoError ? null : photoKey,
+      photo_error: photoError,
+      db_updated:  !photoError,
+    },
+  };
+}
+
 /* ---------- handler ---------- */
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -195,28 +243,30 @@ export default async function handler(req, res) {
   }
   if (!body || typeof body !== 'object') body = {};
 
-  const { action, file_key, video_cdn, image_cdn } = body;
+  const { action, file_key, user_id, video_cdn, image_cdn, photo } = body;
 
   if (!action) {
-    return res.status(400).json({ error: 'action required (video | image)' });
+    return res.status(400).json({ error: 'action required (video | image | profile)' });
   }
-  if (action !== 'video' && action !== 'image') {
-    return res.status(400).json({ error: "action must be 'video' or 'image'" });
-  }
-  if (!file_key) {
-    return res.status(400).json({ error: 'file_key required' });
+  if (!['video', 'image', 'profile'].includes(action)) {
+    return res.status(400).json({ error: "action must be 'video', 'image', or 'profile'" });
   }
 
-  if (action === 'video' && !video_cdn) {
-    return res.status(400).json({ error: 'video_cdn required for action=video' });
-  }
-  if (action === 'image' && !image_cdn) {
-    return res.status(400).json({ error: 'image_cdn required for action=image' });
+  if (action === 'video') {
+    if (!file_key)  return res.status(400).json({ error: 'file_key required' });
+    if (!video_cdn) return res.status(400).json({ error: 'video_cdn required for action=video' });
+  } else if (action === 'image') {
+    if (!file_key)  return res.status(400).json({ error: 'file_key required' });
+    if (!image_cdn) return res.status(400).json({ error: 'image_cdn required for action=image' });
+  } else if (action === 'profile') {
+    if (!user_id) return res.status(400).json({ error: 'user_id required' });
+    if (!photo)   return res.status(400).json({ error: 'photo required for action=profile' });
   }
 
-  const result = (action === 'video')
-    ? await handleVideo(file_key, video_cdn)
-    : await handleImage(file_key, image_cdn);
+  const result =
+      action === 'video'   ? await handleVideo(file_key, video_cdn)
+    : action === 'image'   ? await handleImage(file_key, image_cdn)
+    :                        await handleProfile(user_id, photo);
 
   return res.status(result.http).json(result.body);
 }
