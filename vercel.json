@@ -2,6 +2,9 @@
   "functions": {
     "api/uploadToB2.js": {
       "maxDuration": 60
+    },
+    "api/uploadMedia.js": {
+      "maxDuration": 60
     }
   }
 }
