@@ -53,7 +53,7 @@ export default async function handler(req, res) {
     const fileKey = req.query.file_key.trim();
     try {
       const result = await db.execute({
-        sql: `SELECT "file_key", "video_url", "cover_url", "file_size", "status", "created_at"
+        sql: `SELECT "file_key", "video_url", "image_url", "file_size", "status", "created_at"
               FROM "b2_cloud"
               WHERE "file_key" = ?
               LIMIT 1`,
