@@ -125,6 +125,10 @@ for (const [name, cfg] of Object.entries(parsedBuckets)) {
         context,
         otherB2Vars: b2Siblings,
         hint: 'Append ?reveal=1 to unmask secrets (API key required).',
+        bucketCount: bucketNames.length,
+        bucketNames,
+        buckets: bucketsOut,
+        bucketsError,
       },
       null,
       2
