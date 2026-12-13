@@ -51,7 +51,43 @@ export default async function handler(request) {
     B2_ENDPOINT:     readFirst('B2_ENDPOINT', 'B2_S3_ENDPOINT', 'B2_URL'),
     PUBLIC_BASE_URL: readFirst('PUBLIC_BASE_URL', 'PUBLIC_URL', 'PUBLIC_BASE'),
   };
+// ── parse BUCKETS (multi-bucket JSON) ──────────────────────────────
+let parsedBuckets = {};
+let bucketsError = null;
 
+if (process.env.BUCKETS) {
+  try {
+    const p = JSON.parse(process.env.BUCKETS);
+    if (p && typeof p === 'object' && !Array.isArray(p)) {
+      parsedBuckets = p;
+    } else {
+      bucketsError = 'BUCKETS must be a JSON object keyed by bucket name';
+    }
+  } catch (e) {
+    bucketsError = 'BUCKETS is not valid JSON: ' + e.message;
+  }
+}
+
+const bucketNames = Object.keys(parsedBuckets);
+
+// Per-bucket config, masked using the same rule as the top-level vars
+const bucketsOut = {};
+for (const [name, cfg] of Object.entries(parsedBuckets)) {
+  const out = {};
+  if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+    for (const [k, v] of Object.entries(cfg)) {
+      const isString   = typeof v === 'string';
+      const shouldMask = !reveal && MASK_PATTERN.test(k);
+      out[k] = {
+        present: v != null && v !== '',
+        value:   isString && shouldMask ? mask(v) : v,
+        masked:  isString && shouldMask,
+        length:  isString ? v.length : 0,
+      };
+    }
+  }
+  bucketsOut[name] = out;
+}
   const vars = {};
   for (const [key, { value, from }] of Object.entries(requested)) {
     const present = value != null && value !== '';
