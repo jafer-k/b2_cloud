@@ -5,7 +5,7 @@ const db = createClient({
   authToken: process.env.TURSO_AUTH_TOKEN,
 });
 
-const ALLOWED_VERBS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+const ALLOWED_VERBS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'ALTER', 'CREATE', 'DROP'];
 
 function validateSQL(sql, methods = ALLOWED_VERBS) {
   if (typeof sql !== 'string' || !sql.trim()) return 'sql required';
