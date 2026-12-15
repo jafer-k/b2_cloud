@@ -91,7 +91,6 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'POST')    return res.status(405).json({ error: 'POST only' });
 
-  // ── auth (matches api/bucket-names.js pattern) ───────────────────
   const apiKey = req.headers['x-api-key'];
   if (!process.env.API_KEY) {
     return res.status(500).json({ error: 'API_KEY env var not configured' });
@@ -122,14 +121,19 @@ export default async function handler(req, res) {
   }
 
   const results = await Promise.all(items.map(async (item) => {
-    const key    = item && item.key    ? String(item.key)    : '';
+    const key = item && (item.key || item.video_key)
+      ? String(item.key || item.video_key)
+      : '';
     const bucket = item && item.bucket ? String(item.bucket) : '';
+    const user_id = item && item.user_id ? String(item.user_id) : '';
+    const file_key = item && item.file_key ? String(item.file_key) : key;
+
     if (!key || !bucket) {
-      return { key, bucket, error: 'missing key or bucket' };
+      return { file_key, key, bucket, user_id, error: 'missing key or bucket' };
     }
     const resolved = tryResolve(bucket);
     if (!resolved.ok) {
-      return { key, bucket, error: resolved.err };
+      return { file_key, key, bucket, user_id, error: resolved.err };
     }
     try {
       const s3  = getS3Client(resolved.cfg);
@@ -138,9 +142,9 @@ export default async function handler(req, res) {
         new GetObjectCommand({ Bucket: resolved.cfg.bucketName, Key: key }),
         { expiresIn: SIGNED_TTL }
       );
-      return { key, bucket, url, cfg: resolved.cfg };
+      return { file_key, key, bucket, user_id, url, cfg: resolved.cfg };
     } catch (e) {
-      return { key, bucket, error: 'signing failed: ' + e.message };
+      return { file_key, key, bucket, user_id, error: 'signing failed: ' + e.message };
     }
   }));
 
@@ -148,10 +152,12 @@ export default async function handler(req, res) {
   const errors = {};
   for (const r of results) {
     if (r.error) {
-      errors[r.key || '(no key)'] = r.error;
+      errors[r.file_key] = r.error;
     } else {
-      signed[r.key] = {
+      signed[r.file_key] = {
         url:         r.url,
+        user_id:     r.user_id,
+        file_key:    r.file_key,
         bucket:      r.cfg.label,
         bucket_name: r.cfg.bucketName,
         expiresIn:   SIGNED_TTL,
