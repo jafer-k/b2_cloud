@@ -83,6 +83,21 @@ function getS3Client(cfg) {
   return client;
 }
 
+/**
+ * Build the Content-Disposition header value that forces browser download.
+ * Uses `key.split('/').pop()` as the filename (the last path segment).
+ * Backslashes and quotes are escaped for the quoted-string form — this is
+ * the S3-compatible `attachment; filename="…"` shape; filenames with
+ * non-ASCII chars would need the RFC 5987 `filename*=UTF-8''…` form,
+ * but video keys are ASCII so the simple form is sufficient.
+ */
+function makeAttachmentDisposition(key) {
+  const raw = (typeof key === 'string' && key) ? key.split('/').pop() : '';
+  const filename = raw || 'file';
+  const escaped = filename.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return 'attachment; filename="' + escaped + '"';
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -106,6 +121,8 @@ export default async function handler(req, res) {
   if (items.length > MAX_ITEMS) {
     return res.status(400).json({ error: 'too many items (max ' + MAX_ITEMS + ')' });
   }
+
+  const download = req.body?.download === true;
 
   const bucketCache = new Map();
   function tryResolve(bucket) {
@@ -136,10 +153,14 @@ export default async function handler(req, res) {
       return { file_key, key, bucket, user_id, error: resolved.err };
     }
     try {
-      const s3  = getS3Client(resolved.cfg);
+      const s3 = getS3Client(resolved.cfg);
+      const cmd = { Bucket: resolved.cfg.bucketName, Key: key };
+      if (download) {
+        cmd.ResponseContentDisposition = makeAttachmentDisposition(key);
+      }
       const url = await getSignedUrl(
         s3,
-        new GetObjectCommand({ Bucket: resolved.cfg.bucketName, Key: key }),
+        new GetObjectCommand(cmd),
         { expiresIn: SIGNED_TTL }
       );
       return { file_key, key, bucket, user_id, url, cfg: resolved.cfg };
