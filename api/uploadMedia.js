@@ -10,9 +10,6 @@ const FALLBACK_REQUIRED = ['B2_ENDPOINT', 'B2_KEY_ID', 'B2_APP_KEY', 'B2_BUCKET_
 
 const MISSING_ALWAYS = ALWAYS_REQUIRED.filter(k => !process.env[k]);
 
-// Parse BUCKETS once at module load. Bad JSON is reported on the first
-// request that actually asks for a bucket — it doesn't take down the
-// whole function, since the fallback path may still be usable.
 let BUCKETS = null;
 let BUCKETS_ERROR = null;
 if (process.env.BUCKETS) {
@@ -25,9 +22,6 @@ if (process.env.BUCKETS) {
   }
 }
 
-// Fallback B2_* vars are only required when BUCKETS is absent. If BUCKETS
-// is present but malformed, still treat fallback as "not needed" — the
-// user will get a clear error only if they actually send a bucket name.
 const MISSING_FALLBACK = process.env.BUCKETS
   ? []
   : FALLBACK_REQUIRED.filter(k => !process.env[k]);
@@ -40,12 +34,15 @@ const db = DB_READY ? createClient({
   authToken: process.env.TURSO_AUTH_TOKEN,
 }) : null;
 
+/* ---------- batch tuning ---------- */
+const MAX_ITEMS = 50;
+const CONCURRENCY = 3;
+
 /* ---------- bucket config + S3 client cache ---------- */
-const s3Cache = new Map(); // label → S3Client
+const s3Cache = new Map();
 
 function resolveBucketConfig(bucketLabel) {
   if (!bucketLabel) {
-    // No bucket specified — use top-level env vars (legacy behaviour)
     const missing = FALLBACK_REQUIRED.filter(k => !process.env[k]);
     if (missing.length > 0) {
       throw new Error(
@@ -131,11 +128,6 @@ function detectImageFormat(url) {
   return null;
 }
 
-/**
- * Fetch a remote URL and stream it to B2 under `key`.
- * `s3` and `bucketName` are resolved per request — they come from the
- * bucket config, not from module-level singletons.
- */
 async function fetchAndUpload(url, key, contentType, trackSize, s3, bucketName) {
   const res = await fetch(url, { redirect: 'follow' });
   if (!res.ok) throw new Error(`fetch HTTP ${res.status}`);
@@ -166,11 +158,6 @@ async function fetchAndUpload(url, key, contentType, trackSize, s3, bucketName) 
   return bytes;
 }
 
-/**
- * Best-effort write of the bucket name into the row.
- * Tries each column in order; skips columns that don't exist.
- * Never throws — a failed bucket-name write must not fail the upload.
- */
 async function writeBucketColumn(table, idCol, idVal, columns, bucketName) {
   for (const col of columns) {
     try {
@@ -182,9 +169,8 @@ async function writeBucketColumn(table, idCol, idVal, columns, bucketName) {
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
       if (/no such column|unknown column|column .* does not exist/i.test(msg)) {
-        continue; // try the next candidate column name
+        continue;
       }
-      // Non-schema error (transient DB error, etc.) — log and stop trying.
       console.warn(`[uploadMedia] bucket column write to "${col}" failed:`, msg);
       return null;
     }
@@ -196,7 +182,7 @@ async function writeBucketColumn(table, idCol, idVal, columns, bucketName) {
 async function handleVideo(fileKey, videoCdn, bucketCfg) {
   const s3 = getS3Client(bucketCfg);
   const videoKey = `videos/${safeName(fileKey)}.mp4`;
-  
+
   let videoSize = null;
   let videoError = null;
   try {
@@ -206,9 +192,9 @@ async function handleVideo(fileKey, videoCdn, bucketCfg) {
   } catch (e) {
     videoError = e.message;
   }
-  
+
   const nowMs = Date.now();
-  
+
   try {
     if (videoError) {
       await db.execute({
@@ -225,7 +211,6 @@ async function handleVideo(fileKey, videoCdn, bucketCfg) {
                WHERE "file_key"   = ?`,
         args: [videoKey, videoSize, nowMs, fileKey],
       });
-      // Record which B2 bucket this video lives in.
       await writeBucketColumn(
         'b2_cloud', 'file_key', fileKey,
         ['b2_bucket_video'],
@@ -247,7 +232,7 @@ async function handleVideo(fileKey, videoCdn, bucketCfg) {
       },
     };
   }
-  
+
   return {
     http: videoError ? 502 : 200,
     body: {
@@ -325,7 +310,7 @@ async function handleProfile(userId, photo, bucketCfg) {
   const s3 = getS3Client(bucketCfg);
   const fmt = detectImageFormat(photo) || { ext: 'jpg', mime: 'image/jpeg' };
   const photoKey = `profiles/${safeName(userId)}.${fmt.ext}`;
-  
+
   let photoError = null;
   try {
     await fetchAndUpload(
@@ -334,14 +319,13 @@ async function handleProfile(userId, photo, bucketCfg) {
   } catch (e) {
     photoError = e.message;
   }
-  
+
   if (!photoError) {
     try {
       await db.execute({
         sql: `UPDATE "profiles" SET "photo_key" = ? WHERE "user_id" = ?`,
         args: [photoKey, userId],
       });
-      // Record which B2 bucket this profile photo lives in.
       await writeBucketColumn(
         'profiles', 'user_id', userId,
         ['b2_bucket_photo'],
@@ -363,7 +347,7 @@ async function handleProfile(userId, photo, bucketCfg) {
       };
     }
   }
-  
+
   return {
     http: photoError ? 502 : 200,
     body: {
@@ -377,6 +361,81 @@ async function handleProfile(userId, photo, bucketCfg) {
       db_updated: !photoError,
     },
   };
+}
+
+/* ---------- per-item validation + dispatch ---------- */
+// `allowedActions` restricts which actions this path accepts:
+//  - single-item mode:  ['video', 'image', 'profile']
+//  - batch mode:        ['video', 'image']
+// Same validation order as the original handler (action → bucket →
+// action-specific fields) so single-item error messages stay verbatim.
+function prepareItem(item, allowedActions) {
+  if (!item || typeof item !== 'object') {
+    return { ok: false, http: 400, error: 'item must be an object' };
+  }
+
+  const { action, bucket, file_key, user_id, video_cdn, image_cdn, photo } = item;
+
+  if (!action) {
+    return { ok: false, http: 400, error: 'action required (video | image | profile)' };
+  }
+  if (!['video', 'image', 'profile'].includes(action)) {
+    return { ok: false, http: 400, error: "action must be 'video', 'image', or 'profile'" };
+  }
+  if (!allowedActions.includes(action)) {
+    return {
+      ok: false,
+      http: 400,
+      error: "action '" + action + "' is not allowed in batch mode (allowed: " +
+             allowedActions.join(', ') + ')',
+    };
+  }
+
+  let bucketLabel = null;
+  if (bucket != null && bucket !== '') {
+    if (typeof bucket !== 'string') {
+      return { ok: false, http: 400, error: 'bucket must be a string' };
+    }
+    bucketLabel = bucket;
+  }
+
+  let bucketCfg;
+  try {
+    bucketCfg = resolveBucketConfig(bucketLabel);
+  } catch (e) {
+    return { ok: false, http: 400, error: e.message };
+  }
+
+  if (action === 'video') {
+    if (!file_key)  return { ok: false, http: 400, error: 'file_key required' };
+    if (!video_cdn) return { ok: false, http: 400, error: 'video_cdn required for action=video' };
+  } else if (action === 'image') {
+    if (!file_key)  return { ok: false, http: 400, error: 'file_key required' };
+    if (!image_cdn) return { ok: false, http: 400, error: 'image_cdn required for action=image' };
+  } else if (action === 'profile') {
+    if (!user_id) return { ok: false, http: 400, error: 'user_id required' };
+    if (!photo)   return { ok: false, http: 400, error: 'photo required for action=profile' };
+  }
+
+  return { ok: true, action, bucketCfg, file_key, user_id, video_cdn, image_cdn, photo };
+}
+
+async function runItem(item, index) {
+  const prepared = prepareItem(item, ['video', 'image']);
+  if (!prepared.ok) {
+    return { index, success: false, http: prepared.http, error: prepared.error };
+  }
+
+  const { action, bucketCfg, file_key, video_cdn, image_cdn } = prepared;
+
+  try {
+    const result =
+        action === 'video' ? await handleVideo(file_key, video_cdn, bucketCfg)
+      :                      await handleImage(file_key, image_cdn, bucketCfg);
+    return { index, http: result.http, ...result.body };
+  } catch (e) {
+    return { index, success: false, http: 500, error: (e && e.message) || String(e) };
+  }
 }
 
 /* ---------- handler ---------- */
@@ -403,46 +462,67 @@ export default async function handler(req, res) {
   }
   if (!body || typeof body !== 'object') body = {};
 
-  const { action, bucket, file_key, user_id, video_cdn, image_cdn, photo } = body;
+  const isBatch = Array.isArray(body.items);
 
-  if (!action) {
-    return res.status(400).json({ error: 'action required (video | image | profile)' });
-  }
-  if (!['video', 'image', 'profile'].includes(action)) {
-    return res.status(400).json({ error: "action must be 'video', 'image', or 'profile'" });
-  }
-
-  // Optional bucket selection — empty/null/undefined means "use fallback".
-  let bucketLabel = null;
-  if (bucket != null && bucket !== '') {
-    if (typeof bucket !== 'string') {
-      return res.status(400).json({ error: 'bucket must be a string' });
+  /* ---------- single-item mode (backward compatible) ---------- */
+  if (!isBatch) {
+    const prepared = prepareItem(body, ['video', 'image', 'profile']);
+    if (!prepared.ok) {
+      return res.status(prepared.http).json({ error: prepared.error });
     }
-    bucketLabel = bucket;
+
+    const { action, bucketCfg, file_key, user_id, video_cdn, image_cdn, photo } = prepared;
+
+    const result =
+        action === 'video'   ? await handleVideo(file_key, video_cdn, bucketCfg)
+      : action === 'image'   ? await handleImage(file_key, image_cdn, bucketCfg)
+      :                        await handleProfile(user_id, photo, bucketCfg);
+
+    return res.status(result.http).json(result.body);
   }
 
-  let bucketCfg;
-  try {
-    bucketCfg = resolveBucketConfig(bucketLabel);
-  } catch (e) {
-    return res.status(400).json({ error: e.message });
+  /* ---------- batch mode ---------- */
+  const items = body.items;
+
+  if (items.length === 0) {
+    return res.status(400).json({ error: 'items array is empty' });
+  }
+  if (items.length > MAX_ITEMS) {
+    return res.status(400).json({ error: 'too many items (max ' + MAX_ITEMS + ')' });
   }
 
-  if (action === 'video') {
-    if (!file_key)  return res.status(400).json({ error: 'file_key required' });
-    if (!video_cdn) return res.status(400).json({ error: 'video_cdn required for action=video' });
-  } else if (action === 'image') {
-    if (!file_key)  return res.status(400).json({ error: 'file_key required' });
-    if (!image_cdn) return res.status(400).json({ error: 'image_cdn required for action=image' });
-  } else if (action === 'profile') {
-    if (!user_id) return res.status(400).json({ error: 'user_id required' });
-    if (!photo)   return res.status(400).json({ error: 'photo required for action=profile' });
+  const t0 = Date.now();
+  const results = [];
+
+  for (let i = 0; i < items.length; i += CONCURRENCY) {
+    const chunk = items.slice(i, i + CONCURRENCY);
+    const startIdx = i;
+
+    const settled = await Promise.allSettled(
+      chunk.map((item, j) => runItem(item, startIdx + j))
+    );
+
+    for (let k = 0; k < settled.length; k++) {
+      const s = settled[k];
+      const index = startIdx + k;
+      if (s.status === 'fulfilled') {
+        results.push(s.value);
+      } else {
+        const msg = s.reason && s.reason.message ? s.reason.message : String(s.reason);
+        results.push({ index, success: false, http: 500, error: msg });
+      }
+    }
   }
 
-  const result =
-      action === 'video'   ? await handleVideo(file_key, video_cdn, bucketCfg)
-    : action === 'image'   ? await handleImage(file_key, image_cdn, bucketCfg)
-    :                        await handleProfile(user_id, photo, bucketCfg);
+  const succeeded = results.filter(r => r.success === true).length;
+  const failed = results.length - succeeded;
 
-  return res.status(result.http).json(result.body);
+  return res.status(200).json({
+    success:   failed === 0,
+    total:     results.length,
+    succeeded: succeeded,
+    failed:    failed,
+    elapsedMs: Date.now() - t0,
+    results:   results,
+  });
 }
