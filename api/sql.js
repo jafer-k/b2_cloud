@@ -32,10 +32,20 @@ function parseParams(raw) {
   throw new Error('params must be an array or JSON-encoded array');
 }
 
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('db timeout after ' + ms + 'ms')), ms)
+    ),
+  ]);
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-API-Key');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (!['GET', 'POST'].includes(req.method))
@@ -45,9 +55,36 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: 'unauthorized' });
   }
 
+  // ── Health check (GET /api/sql?health) ───────────────────────────────
+  if (req.method === 'GET' && req.query && req.query.health !== undefined) {
+    const started = Date.now();
+    try {
+      const result = await withTimeout(
+        db.execute('SELECT COUNT(*) AS n FROM "b2_cloud"'),
+        4000
+      );
+      const rows = result.rows || [];
+      const rowCount = rows.length && rows[0].n != null ? Number(rows[0].n) : null;
+      return res.status(200).json({
+        ok: true,
+        db: 'connected',
+        table: 'b2_cloud',
+        rowCount,
+        latencyMs: Date.now() - started,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(503).json({
+        ok: false,
+        db: 'unreachable',
+        error: err.message || String(err),
+        latencyMs: Date.now() - started,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  }
+
   // ── Legacy GET ?file_key=… (b2_cloud lookup) ─────────────────────────
-  // Kept for backward compatibility with existing clients.
-  // If both file_key and sql are supplied, file_key wins.
   if (req.method === 'GET' && typeof req.query?.file_key === 'string'
       && req.query.file_key.trim() && !req.query?.sql) {
     const fileKey = req.query.file_key.trim();
